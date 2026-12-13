@@ -7,6 +7,7 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { initBackend } from './backend.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../package.json')
@@ -55,7 +56,13 @@ if (!app.requestSingleInstanceLock()) {
     if (win) { if (win.isMinimized()) win.restore(); win.focus() }
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    try {
+      const info = await initBackend()
+      console.log('BACKEND_INIT ' + JSON.stringify(info))
+    } catch (e) {
+      console.log('BACKEND_INIT_FAIL ' + (e && e.stack ? e.stack : e))
+    }
     createWindow()
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()

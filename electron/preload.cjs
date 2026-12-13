@@ -5,6 +5,9 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('backend', {
   getVersions: () => ipcRenderer.invoke('app:getVersions'),
+  dataDir: () => ipcRenderer.invoke('backend:dataDir'),
+  listAccounts: () => ipcRenderer.invoke('backend:listAccounts'),
+  selftest: () => ipcRenderer.invoke('backend:selftest'),
   // Phase 0 smoke channel (removed once the real UI + bridge land)
   reportSmoke: (payload) => ipcRenderer.send('app:smokeResult', payload)
 })

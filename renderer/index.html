@@ -24,11 +24,16 @@
       // Strict sandbox check: the renderer must have NO direct Node access.
       const nodeLeaked = (typeof require !== 'undefined') || (typeof process !== 'undefined') || (typeof module !== 'undefined')
       const hasBridge = typeof window.backend === 'object' && window.backend !== null
-      let versions = null, err = null
-      try { versions = hasBridge ? await window.backend.getVersions() : null }
-      catch (e) { err = (e && e.message) ? e.message : String(e) }
-      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, err }
-      const good = hasBridge && !nodeLeaked && versions && !err
+      let versions = null, dataDir = null, accounts = null, selftest = null, err = null
+      try {
+        if (!hasBridge) throw new Error('window.backend missing')
+        versions = await window.backend.getVersions()
+        dataDir = await window.backend.dataDir()
+        accounts = await window.backend.listAccounts()
+        selftest = await window.backend.selftest()
+      } catch (e) { err = (e && e.message) ? e.message : String(e) }
+      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, dataDir, accountCount: accounts ? accounts.length : null, selftest, err }
+      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && !err
       status.textContent = good
         ? '✅ Phase 0 shell OK — sandboxed renderer ↔ main IPC working, no Node leak'
         : '❌ Phase 0 shell problem — see details below'
