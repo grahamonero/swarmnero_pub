@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Placeholder CSP for the Phase 0 shell; a strict policy for the real UI lands in Phase 2 -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+  <title>Swarmnero — Pear v3 shell (Phase 0)</title>
+  <style>
+    body { font-family: -apple-system, system-ui, sans-serif; background:#0d0d0f; color:#e8e8ea; margin:0; padding:2rem; }
+    h1 { font-size:1.05rem; font-weight:600; }
+    .ok { color:#4ade80; } .bad { color:#f87171; }
+    .sub { color:#9a9aa2; font-size:12px; font-weight:400; }
+    pre { background:#17171b; padding:1rem; border-radius:8px; overflow:auto; font-size:12px; line-height:1.5; }
+  </style>
+</head>
+<body>
+  <h1>Swarmnero · Electron shell scaffold <span class="sub">(Pear v3 migration — Phase 0)</span></h1>
+  <p id="status">booting…</p>
+  <pre id="out"></pre>
+  <script>
+    (async () => {
+      const out = document.getElementById('out')
+      const status = document.getElementById('status')
+      // Strict sandbox check: the renderer must have NO direct Node access.
+      const nodeLeaked = (typeof require !== 'undefined') || (typeof process !== 'undefined') || (typeof module !== 'undefined')
+      const hasBridge = typeof window.backend === 'object' && window.backend !== null
+      let versions = null, err = null
+      try { versions = hasBridge ? await window.backend.getVersions() : null }
+      catch (e) { err = (e && e.message) ? e.message : String(e) }
+      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, err }
+      const good = hasBridge && !nodeLeaked && versions && !err
+      status.textContent = good
+        ? '✅ Phase 0 shell OK — sandboxed renderer ↔ main IPC working, no Node leak'
+        : '❌ Phase 0 shell problem — see details below'
+      status.className = good ? 'ok' : 'bad'
+      out.textContent = JSON.stringify(result, null, 2)
+      if (window.backend && window.backend.reportSmoke) window.backend.reportSmoke(result)
+    })()
+  </script>
+</body>
+</html>

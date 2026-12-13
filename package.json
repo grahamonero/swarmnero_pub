@@ -2,6 +2,9 @@
   "name": "swarmnero",
   "version": "0.10.0",
   "description": "P2P Social Network with Monero",
+  "productName": "Swarmnero",
+  "main": "electron/main.js",
+  "upgrade": "pear://PLACEHOLDER_SET_IN_PHASE_5",
   "type": "module",
   "pear": {
     "name": "swarmnero",
@@ -28,9 +31,15 @@
     ]
   },
   "license": "MIT",
+  "config": {
+    "forge": "./forge.config.cjs"
+  },
   "scripts": {
     "dev": "pear run --dev .",
-    "start": "pear run ."
+    "start": "pear run .",
+    "electron": "electron .",
+    "forge:start": "electron-forge start",
+    "forge:make": "electron-forge make"
   },
   "dependencies": {
     "autobase": "^7.24.0",
@@ -44,6 +53,8 @@
     "sodium-native": "^4.3.1"
   },
   "devDependencies": {
+    "@electron-forge/cli": "^8.0.1",
+    "electron": "^45.7.0",
     "pear-interface": "^1.0.0"
   }
 }
