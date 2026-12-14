@@ -27,6 +27,20 @@ import { FoF } from '../lib/fof.js'
 import { FoFCache } from '../lib/fof-cache.js'
 import { ReplyNotify } from '../lib/reply-notify.js'
 import { getTagIndex } from '../lib/tag-index.js'
+import fs from 'node:fs'
+import Hyperdrive from 'hyperdrive'
+import { getSupporterManager } from '../lib/supporter-manager.js'
+import { SyncClient } from '../lib/sync-client.js'
+import { TipBatcher } from '../lib/tip-batcher.js'
+import { DraftStore } from '../lib/drafts.js'
+import { Scheduler } from '../lib/scheduler.js'
+import { StorageManager } from '../lib/storage-manager.js'
+import { loadPeerProfiles } from '../lib/peer-profile-cache.js'
+import { cleanLegacyPublicSiteFromMedia } from '../lib/public-site.js'
+import { deriveLocalStorageKey } from '../lib/dm-crypto.js'
+import * as paywall from '../lib/paywall.js'
+import * as paywallStorage from '../lib/paywall-storage.js'
+import * as bookmarks from '../lib/bookmarks.js'
 
 // Official Swarmnero account new users auto-follow (mirrors app.js constants).
 const OFFICIAL_SWARM_ID = '9aa8bf64357d4db09ea62aa6ddd771affc161d43624e3d162e1d115af5503e74'
@@ -34,13 +48,32 @@ const LEGACY_OFFICIAL_SWARM_IDS = ['5f5ef421cd609b2d98d8ef3d11eb53bfb623ac3d8126
 
 let dataDir = null
 let accountManager = null
-let session = null // { identity, feed, media } for the logged-in account
+let supporterManager = null
+let session = null // backend objects for the logged-in account
 
 // Broadcast a backend event to every renderer (replaces old in-process callbacks).
 function emit (channel, payload) {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(channel, payload)
   }
+}
+
+// File-backed localStorage shim so backend modules written for the browser
+// (e.g. sync-client.js) keep working unchanged in the Node main process.
+function installLocalStorageShim (dir) {
+  if (globalThis.localStorage) return
+  const file = path.join(dir, 'app-localstorage.json')
+  let data = {}
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')) } catch (e) {}
+  const persist = () => { try { fs.writeFileSync(file, JSON.stringify(data)) } catch (e) {} }
+  globalThis.localStorage = {
+    getItem: (k) => (k in data ? data[k] : null),
+    setItem: (k, v) => { data[k] = String(v); persist() },
+    removeItem: (k) => { delete data[k]; persist() },
+    clear: () => { data = {}; persist() },
+    key: (i) => Object.keys(data)[i] ?? null
+  }
+  Object.defineProperty(globalThis.localStorage, 'length', { get: () => Object.keys(data).length })
 }
 
 function requireSession () {
@@ -53,6 +86,11 @@ export async function initBackend () {
   // so existing users' accounts/wallets/feeds from the old Pear storage are not
   // here yet — data migration is a Phase 6 transition task.
   dataDir = app.getPath('userData')
+  installLocalStorageShim(dataDir)
+  paywallStorage.setDataDir(dataDir)
+  supporterManager = getSupporterManager()
+  supporterManager.setDataDir(dataDir)
+  try { supporterManager.loadListings() } catch (e) { console.log('[backend] loadListings:', e && e.message) }
   // Wallet is a stateful singleton; point it at userData and route its sync/
   // balance callbacks to renderer events (the old in-process callbacks).
   wallet.setDataDir(dataDir)
@@ -163,7 +201,75 @@ async function login (name, password) {
   await replyNotify.init()
   feed.setReplyNotify(replyNotify)
 
-  session = { identity, feed, media, dm, discovery, tagIndex, fofCache, fof, replyNotify }
+  // --- Supporting modules (ported from the continueInit tail) ---
+  const localKey = deriveLocalStorageKey(identity.secretKey)
+  try { paywallStorage.setEncryptionKey(localKey) } catch (e) { console.log('[backend] paywall key:', e && e.message) }
+
+  let peerProfiles = {}
+  try { peerProfiles = loadPeerProfiles(dataDir, identity.pubkeyHex) || {} } catch (e) {}
+
+  let syncClient = null
+  try {
+    syncClient = new SyncClient({ feed, identity })
+    const syncActive = globalThis.localStorage && globalThis.localStorage.getItem('swarmnero_sync_active') === 'true'
+    const isSupporter = supporterManager && supporterManager.isListed(identity.pubkeyHex)
+    if (syncActive || isSupporter) {
+      setTimeout(() => { syncClient.init().catch((e) => console.log('[backend] syncClient init:', e && e.message)) }, 8000)
+    }
+  } catch (e) { console.log('[backend] syncClient:', e && e.message) }
+
+  let tipBatcher = null
+  try { tipBatcher = new TipBatcher(feed, dataDir); tipBatcher.init() } catch (e) { console.log('[backend] tipBatcher:', e && e.message) }
+
+  let drafts = null, scheduler = null
+  try {
+    const accountId = accountManager.activeAccount
+    drafts = new DraftStore({ dataDir, accountId, encryptionKey: localKey })
+    drafts.load()
+    scheduler = new Scheduler({
+      dataDir,
+      accountId,
+      identity,
+      feed,
+      encryptionKey: localKey,
+      onPaywallLocked: ({ entry }) => emit('scheduler:paywallLocked', { sendAt: entry && entry.sendAt }),
+      // confirm() can't run in main; defer (keep queued) and let the renderer prompt.
+      onStale: async ({ entry }) => { emit('scheduler:stale', { sendAt: entry && entry.sendAt }); return 'defer' },
+      onFired: () => emit('scheduler:fired')
+    })
+    scheduler.load()
+    scheduler.start()
+  } catch (e) { console.log('[backend] drafts/scheduler:', e && e.message) }
+
+  const mainState = { media, peerProfiles, swarmIdToPubkey: {} }
+  let storageManager = null
+  try {
+    storageManager = new StorageManager({ feed, dataDir, tagIndex, fofCache, state: mainState })
+    storageManager.loadConfig()
+  } catch (e) { console.log('[backend] storageManager:', e && e.message) }
+
+  let publicSiteDrive = null
+  try {
+    publicSiteDrive = new Hyperdrive(feed.store.namespace('public-site'))
+    await publicSiteDrive.ready()
+    feed.swarm.join(publicSiteDrive.discoveryKey)
+    await feed.swarm.flush()
+    cleanLegacyPublicSiteFromMedia(media).catch(() => {})
+  } catch (e) { console.log('[backend] publicSite:', e && e.message) }
+
+  // Non-blocking: load prior unlocked paywalled posts + bookmarks, then nudge UI.
+  paywall.loadUnlockedFromFeed(feed, identity).then(() => emit('feed:dataUpdate')).catch((e) => console.log('[backend] paywall load:', e && e.message))
+  bookmarks.loadBookmarks(feed, identity).then(() => emit('feed:dataUpdate')).catch((e) => console.log('[backend] bookmarks load:', e && e.message))
+
+  // Paywall background scanners (every 5s): author releases keys, buyer decrypts.
+  setInterval(() => { paywall.processIncomingUnlockRequests(feed, identity).catch((e) => console.log('[backend] author scanner:', e && e.message)) }, 5000)
+  setInterval(() => { paywall.processIncomingKeyReleases(feed, identity).then((n) => { if (n > 0) emit('feed:dataUpdate') }).catch((e) => console.log('[backend] buyer scanner:', e && e.message)) }, 5000)
+
+  session = {
+    identity, feed, media, dm, discovery, tagIndex, fofCache, fof, replyNotify,
+    syncClient, tipBatcher, drafts, scheduler, storageManager, publicSiteDrive,
+    peerProfiles, mainState
+  }
 
   return {
     activeAccount: accountManager.activeAccount,
@@ -173,7 +279,11 @@ async function login (name, password) {
     followingCount: feed.getFollowing().length,
     peerCount: feed.peerCount,
     mediaDriveKey: media.driveKey,
-    modules: { dm: !!dm, discovery: !!discovery, fof: !!fof, replyNotify: !!replyNotify, tagIndex: !!tagIndex }
+    modules: {
+      dm: !!dm, discovery: !!discovery, fof: !!fof, replyNotify: !!replyNotify, tagIndex: !!tagIndex,
+      syncClient: !!syncClient, tipBatcher: !!tipBatcher, drafts: !!drafts, scheduler: !!scheduler,
+      storageManager: !!storageManager, publicSite: !!publicSiteDrive, supporter: !!supporterManager
+    }
   }
 }
 
