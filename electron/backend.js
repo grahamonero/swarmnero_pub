@@ -1,9 +1,12 @@
 // electron/backend.js — Node main-process backend host (Pear v3 migration).
 //
 // Phase 1 established the host (AccountManager + native stack in main, IPC bridge).
-// Phase 2 grows it module by module. This slice adds the login spine: unlock an
-// account and bring up the feed + media in the main process, converting the feed's
-// UI-facing callbacks into pushed IPC events (the pattern every module will follow).
+// Phase 2 grows it module by module behind window.backend + pushed events:
+//   slice 1 — login spine: feed + media init, feed callbacks -> IPC events
+//   slice 2 — feed read/write ops (createPost/follow/unfollow) + new-account
+//             business logic. Signing stays in main (feed.append signs with the
+//             identity's secret key), so the sandboxed renderer never sees key
+//             material — it asks for a post, main builds + signs + appends it.
 import { app, ipcMain, BrowserWindow } from 'electron'
 import path from 'node:path'
 import Corestore from 'corestore'
@@ -11,16 +14,31 @@ import b4a from 'b4a'
 import { AccountManager } from '../lib/accounts.js'
 import { Feed } from '../lib/feed.js'
 import { Media } from '../lib/media.js'
+import {
+  createPostEvent,
+  createFollowEvent,
+  createUnfollowEvent,
+  createProfileEvent
+} from '../lib/events.js'
+
+// Official Swarmnero account new users auto-follow (mirrors app.js constants).
+const OFFICIAL_SWARM_ID = '9aa8bf64357d4db09ea62aa6ddd771affc161d43624e3d162e1d115af5503e74'
+const LEGACY_OFFICIAL_SWARM_IDS = ['5f5ef421cd609b2d98d8ef3d11eb53bfb623ac3d8126e4189b1aaead1298ee52']
 
 let dataDir = null
 let accountManager = null
 let session = null // { identity, feed, media } for the logged-in account
 
-// Broadcast a backend event to every renderer (replaces the old in-process callbacks).
+// Broadcast a backend event to every renderer (replaces old in-process callbacks).
 function emit (channel, payload) {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(channel, payload)
   }
+}
+
+function requireSession () {
+  if (!session) throw new Error('not logged in')
+  return session
 }
 
 export async function initBackend () {
@@ -47,9 +65,43 @@ function serializeAccount (a) {
   }
 }
 
-// Log into an account: unlock identity, then init feed + media in the main process.
-// (Ported from app.js continueInit; the heavier objects — dm/discovery/fof/etc. —
-// get added in subsequent Phase 2 slices behind this same login.)
+// New-account / legacy-official housekeeping, ported from app.js continueInit.
+// (Supporter-listing restore is deferred until SupporterManager moves to main.)
+async function runLoginHousekeeping (feed) {
+  const activeAccount = accountManager.accounts.find(a => a.name === accountManager.activeAccount)
+  const wasImported = !!activeAccount?.imported
+  const isNewAccount = feed.length === 0 && !wasImported
+  const following = feed.getFollowing()
+
+  try {
+    if (isNewAccount && !following.includes(OFFICIAL_SWARM_ID) && feed.swarmId !== OFFICIAL_SWARM_ID) {
+      await feed.append(createFollowEvent({ swarmId: OFFICIAL_SWARM_ID }))
+      await feed.follow(OFFICIAL_SWARM_ID)
+    } else if (!isNewAccount && !wasImported) {
+      const stale = LEGACY_OFFICIAL_SWARM_IDS.filter(id => following.includes(id))
+      const needsNew = !following.includes(OFFICIAL_SWARM_ID) && feed.swarmId !== OFFICIAL_SWARM_ID
+      for (const id of stale) {
+        await feed.append(createUnfollowEvent({ swarmId: id }))
+        await feed.unfollow(id)
+      }
+      if (needsNew) {
+        await feed.append(createFollowEvent({ swarmId: OFFICIAL_SWARM_ID }))
+        await feed.follow(OFFICIAL_SWARM_ID)
+      }
+    }
+  } catch (e) { console.log('[backend] official-follow housekeeping:', e && e.message) }
+
+  try {
+    if (isNewAccount) {
+      await feed.append(createProfileEvent({ name: accountManager.activeAccount, swarmId: feed.swarmId }))
+    }
+  } catch (e) { console.log('[backend] auto-profile:', e && e.message) }
+
+  try {
+    if (wasImported) await accountManager.clearImportedFlag(accountManager.activeAccount)
+  } catch (e) { console.log('[backend] clear imported flag:', e && e.message) }
+}
+
 async function login (name, password) {
   await accountManager.switchAccount(name, password || null)
   const identity = accountManager.currentIdentity
@@ -66,6 +118,8 @@ async function login (name, password) {
   await media.init()
 
   session = { identity, feed, media }
+  await runLoginHousekeeping(feed)
+
   return {
     activeAccount: accountManager.activeAccount,
     swarmId: feed.swarmId,
@@ -84,9 +138,25 @@ function registerIpc () {
   )
   ipcMain.handle('backend:login', (_e, name, password) => login(name, password))
 
-  ipcMain.handle('feed:read', async () => {
-    if (!session) throw new Error('not logged in')
-    return await session.feed.read()
+  // --- feed read/write (all signing happens here in main) ---
+  ipcMain.handle('feed:read', async () => requireSession().feed.read())
+  ipcMain.handle('feed:getFollowing', () => requireSession().feed.getFollowing())
+  ipcMain.handle('feed:createPost', async (_e, opts) => {
+    const { feed } = requireSession()
+    const entry = await feed.append(createPostEvent(opts || {}))
+    return { timestamp: entry.timestamp, length: feed.length }
+  })
+  ipcMain.handle('feed:follow', async (_e, swarmId) => {
+    const { feed } = requireSession()
+    await feed.append(createFollowEvent({ swarmId }))
+    await feed.follow(swarmId)
+    return feed.getFollowing()
+  })
+  ipcMain.handle('feed:unfollow', async (_e, swarmId) => {
+    const { feed } = requireSession()
+    await feed.append(createUnfollowEvent({ swarmId }))
+    await feed.unfollow(swarmId)
+    return feed.getFollowing()
   })
 
   // Phase 1 self-test: exercise the native P2P stack (sodium-native via

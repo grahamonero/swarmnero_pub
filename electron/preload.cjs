@@ -10,7 +10,11 @@ contextBridge.exposeInMainWorld('backend', {
   selftest: () => ipcRenderer.invoke('backend:selftest'),
   login: (name, password) => ipcRenderer.invoke('backend:login', name, password),
   feed: {
-    read: () => ipcRenderer.invoke('feed:read')
+    read: () => ipcRenderer.invoke('feed:read'),
+    getFollowing: () => ipcRenderer.invoke('feed:getFollowing'),
+    createPost: (opts) => ipcRenderer.invoke('feed:createPost', opts),
+    follow: (swarmId) => ipcRenderer.invoke('feed:follow', swarmId),
+    unfollow: (swarmId) => ipcRenderer.invoke('feed:unfollow', swarmId)
   },
   // Subscribe to backend-pushed events (feed:dataUpdate, feed:peerUpdate, …).
   // Returns an unsubscribe function.

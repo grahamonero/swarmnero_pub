@@ -24,18 +24,25 @@
       // Strict sandbox check: the renderer must have NO direct Node access.
       const nodeLeaked = (typeof require !== 'undefined') || (typeof process !== 'undefined') || (typeof module !== 'undefined')
       const hasBridge = typeof window.backend === 'object' && window.backend !== null
-      let versions = null, dataDir = null, accounts = null, selftest = null, session = null, err = null
+      let versions = null, dataDir = null, accounts = null, selftest = null, session = null, feedOps = null, err = null
       try {
         if (!hasBridge) throw new Error('window.backend missing')
         versions = await window.backend.getVersions()
         dataDir = await window.backend.dataDir()
         accounts = await window.backend.listAccounts()
         selftest = await window.backend.selftest()
-        // Phase 2 slice: log in + bring up feed/media in the main process
+        // Phase 2 slice 1: log in + bring up feed/media in the main process
         session = await window.backend.login('default')
+        // Phase 2 slice 2: feed read/write round-trip (signing stays in main)
+        const marker = 'phase 2 slice 2 round-trip #test'
+        const posted = await window.backend.feed.createPost({ content: marker })
+        const events = await window.backend.feed.read()
+        const readBack = events.some(ev => ev.type === 'post' && ev.content === marker)
+        const followingAfter = await window.backend.feed.follow('a'.repeat(64))
+        feedOps = { postedLength: posted.length, readBack, eventCount: events.length, followingAfter: followingAfter.length }
       } catch (e) { err = (e && e.message) ? e.message : String(e) }
-      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, dataDir, accountCount: accounts ? accounts.length : null, selftest, session, err }
-      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && session && typeof session.swarmId === 'string' && !err
+      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, dataDir, accountCount: accounts ? accounts.length : null, selftest, session, feedOps, err }
+      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && session && typeof session.swarmId === 'string' && feedOps && feedOps.readBack === true && !err
       status.textContent = good
         ? '✅ Phase 0 shell OK — sandboxed renderer ↔ main IPC working, no Node leak'
         : '❌ Phase 0 shell problem — see details below'
