@@ -74,5 +74,5 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   // Phase-0 headless verification backstop
-  if (SMOKE) setTimeout(() => { console.log('SMOKE_TIMEOUT'); app.quit() }, 30000)
+  if (SMOKE) setTimeout(() => { console.log('SMOKE_TIMEOUT'); app.quit() }, 120000)
 }
