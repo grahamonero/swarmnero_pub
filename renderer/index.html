@@ -48,7 +48,8 @@
         }
       } catch (e) { err = (e && e.message) ? e.message : String(e) }
       const result = { shell: 'ok', hasBridge, nodeLeaked, versions, dataDir, accountCount: accounts ? accounts.length : null, selftest, session, feedOps, walletOps, err }
-      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && session && typeof session.swarmId === 'string' && feedOps && feedOps.readBack === true && walletOps && walletOps.has === false && walletOps.isUnlocked === false && !err
+      const mods = session && session.modules
+      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && session && typeof session.swarmId === 'string' && feedOps && feedOps.readBack === true && walletOps && walletOps.has === false && walletOps.isUnlocked === false && mods && mods.dm && mods.discovery && mods.fof && mods.replyNotify && !err
       status.textContent = good
         ? '✅ Phase 0 shell OK — sandboxed renderer ↔ main IPC working, no Node leak'
         : '❌ Phase 0 shell problem — see details below'

@@ -21,6 +21,12 @@ import {
   createProfileEvent
 } from '../lib/events.js'
 import * as wallet from '../lib/wallet.js'
+import { DM } from '../lib/dm.js'
+import { Discovery } from '../lib/discovery.js'
+import { FoF } from '../lib/fof.js'
+import { FoFCache } from '../lib/fof-cache.js'
+import { ReplyNotify } from '../lib/reply-notify.js'
+import { getTagIndex } from '../lib/tag-index.js'
 
 // Official Swarmnero account new users auto-follow (mirrors app.js constants).
 const OFFICIAL_SWARM_ID = '9aa8bf64357d4db09ea62aa6ddd771affc161d43624e3d162e1d115af5503e74'
@@ -123,8 +129,41 @@ async function login (name, password) {
   const media = new Media(feed.store, feed.swarm)
   await media.init()
 
-  session = { identity, feed, media }
   await runLoginHousekeeping(feed)
+
+  // P2P social protocols (ported from continueInit): DM, Discovery, FoF, ReplyNotify.
+  // Their UI-facing callbacks (duplicate-instance banner, pending-reply badge)
+  // become pushed IPC events.
+  const dm = new DM(feed.store, feed.swarm, identity)
+  await dm.init(dataDir, feed)
+
+  const discovery = new Discovery(feed.swarm, identity)
+  discovery.setDataDir(dataDir)
+  discovery.setFeed(feed)
+  discovery.onDuplicateInstance = (info) => emit('discovery:duplicateInstance', info)
+
+  const tagIndex = getTagIndex()
+  tagIndex.setDataDir(dataDir, identity.pubkeyHex)
+  await tagIndex.load()
+  const fofCache = new FoFCache(dataDir, { pubkeyHex: identity.pubkeyHex })
+  const fof = new FoF({ feed, fofCache, tagIndex, dataDir })
+  await fof.init()
+  feed.setFoF(fof)
+
+  const replyNotify = new ReplyNotify({
+    feed,
+    dataDir,
+    onPendingReply: (info) => emit('replyNotify:pending', {
+      pending: !!(info && info.pending),
+      autoApproved: !!(info && info.autoApproved),
+      author: (info && info.author) || null,
+      postTimestamp: (info && info.postTimestamp) || null
+    })
+  })
+  await replyNotify.init()
+  feed.setReplyNotify(replyNotify)
+
+  session = { identity, feed, media, dm, discovery, tagIndex, fofCache, fof, replyNotify }
 
   return {
     activeAccount: accountManager.activeAccount,
@@ -133,7 +172,8 @@ async function login (name, password) {
     postCount: feed.length,
     followingCount: feed.getFollowing().length,
     peerCount: feed.peerCount,
-    mediaDriveKey: media.driveKey
+    mediaDriveKey: media.driveKey,
+    modules: { dm: !!dm, discovery: !!discovery, fof: !!fof, replyNotify: !!replyNotify, tagIndex: !!tagIndex }
   }
 }
 
