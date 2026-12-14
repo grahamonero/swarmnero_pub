@@ -16,6 +16,28 @@ contextBridge.exposeInMainWorld('backend', {
     follow: (swarmId) => ipcRenderer.invoke('feed:follow', swarmId),
     unfollow: (swarmId) => ipcRenderer.invoke('feed:unfollow', swarmId)
   },
+  wallet: {
+    has: (account) => ipcRenderer.invoke('wallet:has', account),
+    create: (account, password) => ipcRenderer.invoke('wallet:create', account, password),
+    restore: (account, seed, password, restoreHeight) => ipcRenderer.invoke('wallet:restore', account, seed, password, restoreHeight),
+    unlock: (account, password) => ipcRenderer.invoke('wallet:unlock', account, password),
+    lock: () => ipcRenderer.invoke('wallet:lock'),
+    isUnlocked: () => ipcRenderer.invoke('wallet:isUnlocked'),
+    getPrimaryAddress: (account) => ipcRenderer.invoke('wallet:getPrimaryAddress', account),
+    getMeta: (account) => ipcRenderer.invoke('wallet:getMeta', account),
+    getBalance: () => ipcRenderer.invoke('wallet:getBalance'),
+    getReceiveAddress: (newSub) => ipcRenderer.invoke('wallet:getReceiveAddress', newSub),
+    sync: () => ipcRenderer.invoke('wallet:sync'),
+    getSyncStatus: () => ipcRenderer.invoke('wallet:getSyncStatus'),
+    getTransactions: (limit) => ipcRenderer.invoke('wallet:getTransactions', limit),
+    getSeed: () => ipcRenderer.invoke('wallet:getSeed'),
+    deleteWallet: (account, password) => ipcRenderer.invoke('wallet:delete', account, password),
+    createTransaction: (address, amount) => ipcRenderer.invoke('wallet:createTransaction', address, amount),
+    relayTransaction: () => ipcRenderer.invoke('wallet:relayTransaction'),
+    cancelPendingTransaction: () => ipcRenderer.invoke('wallet:cancelPendingTransaction'),
+    getSelectedNode: () => ipcRenderer.invoke('wallet:getSelectedNode'),
+    getTransactionDetails: (txid) => ipcRenderer.invoke('wallet:getTransactionDetails', txid)
+  },
   // Subscribe to backend-pushed events (feed:dataUpdate, feed:peerUpdate, …).
   // Returns an unsubscribe function.
   on: (channel, cb) => {

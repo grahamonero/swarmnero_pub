@@ -24,7 +24,7 @@
       // Strict sandbox check: the renderer must have NO direct Node access.
       const nodeLeaked = (typeof require !== 'undefined') || (typeof process !== 'undefined') || (typeof module !== 'undefined')
       const hasBridge = typeof window.backend === 'object' && window.backend !== null
-      let versions = null, dataDir = null, accounts = null, selftest = null, session = null, feedOps = null, err = null
+      let versions = null, dataDir = null, accounts = null, selftest = null, session = null, feedOps = null, walletOps = null, err = null
       try {
         if (!hasBridge) throw new Error('window.backend missing')
         versions = await window.backend.getVersions()
@@ -40,9 +40,15 @@
         const readBack = events.some(ev => ev.type === 'post' && ev.content === marker)
         const followingAfter = await window.backend.feed.follow('a'.repeat(64))
         feedOps = { postedLength: posted.length, readBack, eventCount: events.length, followingAfter: followingAfter.length }
+        // Phase 2 slice 3: wallet module reachable in main over IPC (network-free ops)
+        walletOps = {
+          has: await window.backend.wallet.has('default'),
+          isUnlocked: await window.backend.wallet.isUnlocked(),
+          selectedNode: await window.backend.wallet.getSelectedNode()
+        }
       } catch (e) { err = (e && e.message) ? e.message : String(e) }
-      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, dataDir, accountCount: accounts ? accounts.length : null, selftest, session, feedOps, err }
-      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && session && typeof session.swarmId === 'string' && feedOps && feedOps.readBack === true && !err
+      const result = { shell: 'ok', hasBridge, nodeLeaked, versions, dataDir, accountCount: accounts ? accounts.length : null, selftest, session, feedOps, walletOps, err }
+      const good = hasBridge && !nodeLeaked && versions && selftest && selftest.corestore === true && session && typeof session.swarmId === 'string' && feedOps && feedOps.readBack === true && walletOps && walletOps.has === false && walletOps.isUnlocked === false && !err
       status.textContent = good
         ? '✅ Phase 0 shell OK — sandboxed renderer ↔ main IPC working, no Node leak'
         : '❌ Phase 0 shell problem — see details below'

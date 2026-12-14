@@ -20,6 +20,7 @@ import {
   createUnfollowEvent,
   createProfileEvent
 } from '../lib/events.js'
+import * as wallet from '../lib/wallet.js'
 
 // Official Swarmnero account new users auto-follow (mirrors app.js constants).
 const OFFICIAL_SWARM_ID = '9aa8bf64357d4db09ea62aa6ddd771affc161d43624e3d162e1d115af5503e74'
@@ -46,6 +47,11 @@ export async function initBackend () {
   // so existing users' accounts/wallets/feeds from the old Pear storage are not
   // here yet — data migration is a Phase 6 transition task.
   dataDir = app.getPath('userData')
+  // Wallet is a stateful singleton; point it at userData and route its sync/
+  // balance callbacks to renderer events (the old in-process callbacks).
+  wallet.setDataDir(dataDir)
+  wallet.onSyncComplete(() => emit('wallet:syncComplete'))
+  wallet.onBalanceChange(() => emit('wallet:balanceChange'))
   accountManager = new AccountManager(dataDir)
   await accountManager.load()
   registerIpc()
@@ -158,6 +164,30 @@ function registerIpc () {
     await feed.unfollow(swarmId)
     return feed.getFollowing()
   })
+
+  // --- wallet (monero-ts), stateful singleton in main. Secret key + seed never
+  // leave main except when the user explicitly views the seed. sync() streams
+  // progress back as wallet:syncProgress events. ---
+  ipcMain.handle('wallet:has', (_e, account) => wallet.hasWallet(account))
+  ipcMain.handle('wallet:create', (_e, account, password) => wallet.createWallet(account, password))
+  ipcMain.handle('wallet:restore', (_e, account, seed, password, rh) => wallet.restoreWallet(account, seed, password, rh))
+  ipcMain.handle('wallet:unlock', (_e, account, password) => wallet.unlock(account, password))
+  ipcMain.handle('wallet:lock', () => wallet.lock())
+  ipcMain.handle('wallet:isUnlocked', () => wallet.isWalletUnlocked())
+  ipcMain.handle('wallet:getPrimaryAddress', (_e, account) => wallet.getPrimaryAddress(account))
+  ipcMain.handle('wallet:getMeta', (_e, account) => wallet.getWalletMeta(account))
+  ipcMain.handle('wallet:getBalance', () => wallet.getBalance())
+  ipcMain.handle('wallet:getReceiveAddress', (_e, newSub) => wallet.getReceiveAddress(newSub))
+  ipcMain.handle('wallet:sync', () => wallet.sync((p) => emit('wallet:syncProgress', p)))
+  ipcMain.handle('wallet:getSyncStatus', () => wallet.getSyncStatus())
+  ipcMain.handle('wallet:getTransactions', (_e, limit) => wallet.getTransactions(limit))
+  ipcMain.handle('wallet:getSeed', () => wallet.getSeed())
+  ipcMain.handle('wallet:delete', (_e, account, password) => wallet.deleteWallet(account, password))
+  ipcMain.handle('wallet:createTransaction', (_e, address, amount) => wallet.createTransaction(address, amount))
+  ipcMain.handle('wallet:relayTransaction', () => wallet.relayTransaction())
+  ipcMain.handle('wallet:cancelPendingTransaction', () => wallet.cancelPendingTransaction())
+  ipcMain.handle('wallet:getSelectedNode', () => wallet.getSelectedNode())
+  ipcMain.handle('wallet:getTransactionDetails', (_e, txid) => wallet.getTransactionDetails(txid))
 
   // Phase 1 self-test: exercise the native P2P stack (sodium-native via
   // hypercore) inside the main process, driven from the sandboxed renderer.
